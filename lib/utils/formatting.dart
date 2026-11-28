@@ -5,8 +5,9 @@ final _appCurrency = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
 /// Currency format used across the app, rounded to the nearest dollar (e.g. "$1,235").
 String formatCurrency(num value) => _appCurrency.format(value);
 
-/// Percent format for tax bracket rates (e.g. "22%").
-String formatPercent(num value) => '${value.toStringAsFixed(0)}%';
+/// Percent format for tax bracket rates (e.g. "22%"), or with [digits] decimal
+/// places for rates that carry precision (e.g. "2.50%").
+String formatPercent(num value, {int digits = 0}) => '${value.toStringAsFixed(digits)}%';
 
 final _dateFormatter = DateFormat('yyyy-MM-dd');
 

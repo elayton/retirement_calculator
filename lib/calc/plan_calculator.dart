@@ -157,8 +157,14 @@ class PlanCalculator {
       next.socialSecurity += benefit;
     }
 
-    // Immediately pay expenses from the Social Security.
-    next.unpaidExpenses -= next.totalOf(PlanColumn.income);
+    // Immediately pay expenses from Social Security.
+    if (next.unpaidExpenses > 0) {
+      final socialSecurityUsed = min(next.socialSecurity, next.unpaidExpenses);
+      if (socialSecurityUsed > 0) {
+        next.note(PlanColumn.expenses, "Paid from Social Security", socialSecurityUsed);
+        next.unpaidExpenses -= socialSecurityUsed;
+      }
+    }
   }
 
   void _contributeTo401k() {
@@ -214,6 +220,8 @@ class PlanCalculator {
   }
 
   void _contributeToHsa() {
+    if (_isAfterRetirementAge()) return;
+
     final hsaContribution = min(parametersMap.getHsaContribution(), PlanConstants.hsaContributionLimit) * _inflation;
 
     if (hsaContribution > 0) {
@@ -226,89 +234,6 @@ class PlanCalculator {
     if (PlanConstants.employerHsaContribution > 0) {
       next.add(PlanColumn.hsa, "Employer HSA Contribution", PlanConstants.employerHsaContribution);
     }
-  }
-
-  /// Withdraw from the cash balance to pay unpaid expenses.
-  void _payExpensesFromCash() {
-    if (!_isAfterRetirementAge()) return;
-    if (next.unpaidExpenses <= 0) return;
-
-    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.cash));
-    if (withdrawalAmount <= 0) return;
-
-    next.sub(PlanColumn.cash, "Pay Expenses", withdrawalAmount);
-    next.unpaidExpenses -= withdrawalAmount;
-  }
-
-  /// Withdraw from the brokerage account to pay unpaid expenses.
-  void _payExpensesFromBrokerage() {
-    if (!_isAfterRetirementAge()) return;
-    if (next.unpaidExpenses <= 0) return;
-
-    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.brokerage));
-    if (withdrawalAmount <= 0) return;
-
-    next.brokerageWithdrawals += withdrawalAmount;
-
-    // Pay expenses.
-    next.sub(PlanColumn.brokerage, "Pay Expenses", withdrawalAmount);
-    next.unpaidExpenses -= withdrawalAmount;
-
-    // Brokerage withdrawals are taxable as capital gains, adjusted for the
-    // average cost basis of the funds: only the part above the cost basis
-    // counts as a gain.
-    final totalBrokerage = next.totalOf(PlanColumn.brokerage) + withdrawalAmount;
-    final costBasisPortion = totalBrokerage > 0
-        ? _brokerageCostBasis * withdrawalAmount / totalBrokerage
-        : 0.0;
-
-    // A withdrawal cannot produce a negative gain: at most the whole
-    // withdrawal is return of capital, so the gain is floored at zero.
-    final capitalGain = max(0.0, withdrawalAmount - costBasisPortion);
-
-    // The cost basis leaves the account alongside the cash.
-    _brokerageCostBasis = max(0.0, _brokerageCostBasis - costBasisPortion);
-
-    next.add(PlanColumn.income, "Withdrawal from Brokerage", withdrawalAmount);
-    next.capitalGains += capitalGain;
-  }
-
-  /// Withdraw from the traditional IRA account to pay unpaid expenses.
-  void _payExpensesFromTraditionalIra() {
-    if (!_isAfterRetirementAge()) return;
-    if (!_isAfterIraWithdrawalAge()) return;
-    if (next.unpaidExpenses <= 0) return;
-
-    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.traditionalIra));
-    if (withdrawalAmount <= 0) return;
-
-    next.traditionalIraWithdrawals += withdrawalAmount;
-
-    // Pay expenses.
-    next.sub(PlanColumn.traditionalIra, "Pay Expenses", withdrawalAmount);
-    next.unpaidExpenses -= withdrawalAmount;
-
-    // Traditional IRA withdrawals are taxable as ordinary income.
-    next.add(PlanColumn.income, "Withdrawal from Traditional IRA", withdrawalAmount);
-    next.ordinaryIncome += withdrawalAmount;
-  }
-
-  /// Withdraw from the Roth IRA account to pay unpaid expenses.
-  void _payExpensesFromRothIra() {
-    if (!_isAfterRetirementAge()) return;
-    if (!_isAfterIraWithdrawalAge()) return;
-    if (next.unpaidExpenses <= 0) return;
-
-    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.rothIra));
-    if (withdrawalAmount <= 0) return;
-
-    next.rothIraWithdrawals += withdrawalAmount;
-
-    // Pay expenses.
-    next.sub(PlanColumn.rothIra, "Pay Expenses", withdrawalAmount);
-    next.unpaidExpenses -= withdrawalAmount;
-
-    // Roth IRA withdrawals are not taxable, so no need to add to income.
   }
 
   /// Transfer the 401(k) to a traditional IRA immediately after retirement.
@@ -346,7 +271,9 @@ class PlanCalculator {
   ///
   /// The distribution is the account balance divided by the life expectancy
   /// factor the Uniform Lifetime Table publishes for the owner's age, which is
-  /// only worked out for the ages the table covers.
+  /// only worked out for the ages the table covers. It pays any unpaid
+  /// expenses of the year, and the tax on it is settled from the same proceeds
+  /// once the year's tax is worked out.
   void _takeRmds() {
     final distributionFactor = PlanConstants.rmdFactorFor(parametersMap.age);
     if (distributionFactor == null || distributionFactor == 0) return;
@@ -361,6 +288,104 @@ class PlanCalculator {
     next.add(PlanColumn.income, "Required Minimum Distribution", rmdAmount);
     next.traditionalIraWithdrawals += rmdAmount;
     next.ordinaryIncome += rmdAmount;
+
+    // The required minimum distribution pays any unpaid expenses of the year,
+    // and the tax on the withdrawal is settled from the same proceeds once the
+    // year's tax has been worked out; what is left of it goes to the tax, and
+    // the configured sources pay any remainder.
+    if (next.unpaidExpenses > 0) {
+      final rmdForExpenses = min(rmdAmount, next.unpaidExpenses);
+      if (rmdForExpenses > 0) {
+        next.note(PlanColumn.expenses, "Paid from RMDs", rmdForExpenses);
+        next.unpaidExpenses -= rmdForExpenses;
+      }
+    }
+  }
+
+  /// Withdraw from the cash balance to pay unpaid expenses.
+  void _payExpensesFromCash() {
+    if (!_isAfterRetirementAge()) return;
+    if (next.unpaidExpenses <= 0) return;
+
+    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.cash));
+    if (withdrawalAmount <= 0) return;
+
+    // Pay expenses.  Cash is already taxes, so no need to add to income.
+    next.sub(PlanColumn.cash, "Pay Expenses", withdrawalAmount);
+    next.note(PlanColumn.expenses, "Paid from Cash", withdrawalAmount);
+    next.unpaidExpenses -= withdrawalAmount;
+  }
+
+  /// Withdraw from the brokerage account to pay unpaid expenses.
+  void _payExpensesFromBrokerage() {
+    if (!_isAfterRetirementAge()) return;
+    if (next.unpaidExpenses <= 0) return;
+
+    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.brokerage));
+    if (withdrawalAmount <= 0) return;
+
+    next.brokerageWithdrawals += withdrawalAmount;
+
+    // Pay expenses.
+    next.add(PlanColumn.income, "Withdrawal from Brokerage (for expenses)", withdrawalAmount);
+    next.sub(PlanColumn.brokerage, "Pay Expenses", withdrawalAmount);
+    next.note(PlanColumn.expenses, "Paid from Brokerage", withdrawalAmount);
+    next.unpaidExpenses -= withdrawalAmount;
+
+    // Brokerage withdrawals are taxable as capital gains, adjusted for the
+    // average cost basis of the funds: only the part above the cost basis
+    // counts as a gain.
+    final totalBrokerage = next.totalOf(PlanColumn.brokerage) + withdrawalAmount;
+    final costBasisPortion = totalBrokerage > 0
+        ? _brokerageCostBasis * withdrawalAmount / totalBrokerage
+        : 0.0;
+
+    // A withdrawal cannot produce a negative gain: at most the whole
+    // withdrawal is return of capital, so the gain is floored at zero.
+    final capitalGain = max(0.0, withdrawalAmount - costBasisPortion);
+
+    // The cost basis leaves the account alongside the cash.
+    _brokerageCostBasis = max(0.0, _brokerageCostBasis - costBasisPortion);
+
+    next.capitalGains += capitalGain;
+  }
+
+  /// Withdraw from the traditional IRA account to pay unpaid expenses.
+  void _payExpensesFromTraditionalIra() {
+    if (!_isAfterRetirementAge()) return;
+    if (!_isAfterIraWithdrawalAge()) return;
+    if (next.unpaidExpenses <= 0) return;
+
+    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.traditionalIra));
+    if (withdrawalAmount <= 0) return;
+
+    next.traditionalIraWithdrawals += withdrawalAmount;
+
+    // Pay expenses.
+    next.add(PlanColumn.income, "Withdrawal from Traditional IRA (for expenses)", withdrawalAmount);
+    next.sub(PlanColumn.traditionalIra, "Pay Expenses", withdrawalAmount);
+    next.note(PlanColumn.expenses, "Paid from Traditional IRA", withdrawalAmount);
+    next.unpaidExpenses -= withdrawalAmount;
+
+    // Traditional IRA withdrawals are taxable as ordinary income.
+    next.ordinaryIncome += withdrawalAmount;
+  }
+
+  /// Withdraw from the Roth IRA account to pay unpaid expenses.
+  void _payExpensesFromRothIra() {
+    if (!_isAfterRetirementAge()) return;
+    if (!_isAfterIraWithdrawalAge()) return;
+    if (next.unpaidExpenses <= 0) return;
+
+    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.rothIra));
+    if (withdrawalAmount <= 0) return;
+
+    next.rothIraWithdrawals += withdrawalAmount;
+
+    // Pay expenses.  Roth IRA withdrawals are not taxable, so no need to add to income.
+    next.sub(PlanColumn.rothIra, "Pay Expenses", withdrawalAmount);
+    next.note(PlanColumn.expenses, "Paid from Roth IRA", withdrawalAmount);
+    next.unpaidExpenses -= withdrawalAmount;
   }
 
   /// Add a year of growth to the cash balance.
@@ -562,7 +587,7 @@ class PlanCalculator {
 
     // Show the year's tax as a note on expenses, without adding it to them.
     if (next.tax > 0) {
-      next.note(PlanColumn.expenses, "Taxes", next.tax);
+      next.note(PlanColumn.expenses, "Taxes", next.tax); // TODO: add?
     }
   }
 
@@ -625,7 +650,7 @@ class PlanCalculator {
     final capitalGain = max(0.0, withdrawalAmount - costBasisPortion);
 
     next.sub(PlanColumn.brokerage, "Pay Taxes", withdrawalAmount);
-    next.add(PlanColumn.income, "Withdrawal from Brokerage (Tax)", withdrawalAmount);
+    next.add(PlanColumn.income, "Withdrawal from Brokerage (for taxes)", withdrawalAmount);
     next.capitalGains += capitalGain;
 
     _taxPaidThisYear += withdrawalAmount;
@@ -668,7 +693,7 @@ class PlanCalculator {
     next.traditionalIraWithdrawals += withdrawalAmount;
 
     next.sub(PlanColumn.traditionalIra, "Pay Taxes", withdrawalAmount);
-    next.add(PlanColumn.income, "Withdrawal from Traditional IRA (Tax)", withdrawalAmount);
+    next.add(PlanColumn.income, "Withdrawal from Traditional IRA (for taxes)", withdrawalAmount);
     next.ordinaryIncome += withdrawalAmount;
 
     _taxPaidThisYear += withdrawalAmount;

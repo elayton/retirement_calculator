@@ -76,11 +76,19 @@ class _PlanPageState extends State<PlanPage> {
       builder: (context, constraints) {
         // Beside the table on wide pages, above it when there is no room.
         final selectedAge = _selectedAge ?? parametersMap.minAge;
+        PlanTotals? selectedYearTotals;
+        for (final row in rows) {
+          if (row.$1 == selectedAge) {
+            selectedYearTotals = row.$2;
+            break;
+          }
+        }
         final sidebar = PlanSidebar(
           parametersMap: parametersMap,
           timeline: timeline,
           age: selectedAge,
           enabled: _selectedAge != null,
+          yearTotals: selectedYearTotals,
           onChanged: () => setState(() {}),
           onSave: _savePlanParameters,
           onLoad: _loadPlanParameters,

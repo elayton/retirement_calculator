@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../models/plan_constants.dart';
+import '../models/plan_models.dart';
 import '../models/plan_parameters.dart';
 import '../models/plan_timeline.dart';
 import '../utils/formatting.dart';
 import 'plan_widgets.dart';
+import 'plan_event_summary.dart';
 
 /// Floor for every rate field: a rate may be negative, down to a total wipeout.
 const _minRate = -100.0;
@@ -34,6 +36,10 @@ class PlanSidebar extends StatelessWidget {
   final Future<void> Function() onLoad;
   final double width;
 
+  /// The plan totals of the selected year, from which the withdrawals it makes
+  /// are read.
+  final PlanTotals? yearTotals;
+
   /// Whether the parameters may be edited; while no age row is selected they
   /// hold their value.
   final bool enabled;
@@ -48,6 +54,7 @@ class PlanSidebar extends StatelessWidget {
     required this.onLoad,
     this.width = planSidebarWidth,
     this.enabled = true,
+    this.yearTotals,
   });
 
   /// Whether the parameter shown may be cleared back to what it inherits; the
@@ -105,6 +112,11 @@ class PlanSidebar extends StatelessWidget {
               ),
             ],
           ),
+          // The events of the selected year, below the Save and Load buttons.
+          if (enabled) ...[
+            const SizedBox(height: 8),
+            PlanEventSummary(parametersMap: parametersMap, timeline: timeline, age: age, yearTotals: yearTotals),
+          ],
         ],
       ),
     );

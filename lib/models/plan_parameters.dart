@@ -279,6 +279,20 @@ class PlanParametersMap {
   /// The parameters recorded for [age]; an unset set when none were saved for it.
   PlanParameters parametersFor(int age) => _parametersMap[age] ?? PlanParameters();
 
+  /// The parameters in effect for [age]; the ones saved for it, or the ones it
+  /// inherits from the ages below it.
+  PlanParameters parametersInEffectFor(int age) {
+    PlanParameters? parameters = _parametersMap[age];
+    if (parameters != null) return parameters;
+
+    for (var a = age - 1; a >= minAge; --a) {
+      final candidate = _parametersMap[a];
+      if (candidate != null) return candidate;
+    }
+
+    return _parametersMap[minAge]!;
+  }
+
   double getBudget() => _walk((age) => _parametersMap[age]?.budget) as double;
   void setBudget(double budget) => _getParameters().budget = budget;
 
