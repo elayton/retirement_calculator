@@ -81,6 +81,7 @@ class PlanTotals {
   double fourOhOneKWithdrawals = 0;
   double traditionalIraWithdrawals = 0;
   double rothIraWithdrawals = 0;
+  double hsaWithdrawals = 0;
 
   double taxBracket = 0;
   double tax = 0;

@@ -31,6 +31,22 @@ class PlanCalculator {
   /// unpaid after a taxable withdrawal.
   double _taxPaidThisYear = 0;
 
+  /// The income this year's withdrawals and conversions added to the taxable
+  /// income before the tax was worked out: the remainder of a required minimum
+  /// distribution that was not spent, and a Roth IRA conversion. The tax on it is
+  /// settled by those proceeds, so the accounts the tax is paid from owe only
+  /// the tax beyond it.
+  double _withdrawalProceedsIncome = 0;
+
+  /// The capital gains this year's withdrawals added to the taxable gains
+  /// before the tax was worked out, and so the tax on them is settled by those
+  /// proceeds.
+  double _withdrawalProceedsGains = 0;
+
+  /// The tax this year's withdrawal proceeds have already settled, worked out
+  /// as the tax on the income they added over the income without it.
+  double _withdrawalProceedsTax = 0;
+
   /// The initial value of the average cost basis for the positions in
   /// brokerage accounts.  This is adjusted as we withdraw funds.
   double _brokerageCostBasis = PlanConstants.brokerageAverageCostBasis;
@@ -261,6 +277,10 @@ class PlanCalculator {
     // Traditional IRA withdrawals for Roth conversions are taxable as ordinary income.
     next.add(PlanColumn.income, "Convert to Roth IRA from Traditional IRA", conversionAmount);
     next.ordinaryIncome += conversionAmount;
+
+    // The conversion is withdrawal proceeds: the income it added is settled by
+    // the conversion, so the sources owe only the tax beyond it.
+    _withdrawalProceedsIncome += conversionAmount;
   }
 
   /// Withdraw the required minimum distribution from the traditional IRA once
@@ -293,13 +313,15 @@ class PlanCalculator {
     // and the tax on the withdrawal is settled from the same proceeds once the
     // year's tax has been worked out; what is left of it goes to the tax, and
     // the configured sources pay any remainder.
-    if (next.unpaidExpenses > 0) {
-      final rmdForExpenses = min(rmdAmount, next.unpaidExpenses);
-      if (rmdForExpenses > 0) {
-        next.note(PlanColumn.expenses, "Paid from RMDs", rmdForExpenses);
-        next.unpaidExpenses -= rmdForExpenses;
-      }
+    final rmdForExpenses = next.unpaidExpenses > 0 ? min(rmdAmount, next.unpaidExpenses) : 0.0;
+    if (rmdForExpenses > 0) {
+      next.note(PlanColumn.expenses, "Paid from RMDs", rmdForExpenses);
+      next.unpaidExpenses -= rmdForExpenses;
     }
+
+    // Whatever the withdrawal did not go to expenses is taxable income, and
+    // so is settled by the proceeds the withdrawal provided.
+    _withdrawalProceedsIncome += rmdAmount - rmdForExpenses;
   }
 
   /// Withdraw from the cash balance to pay unpaid expenses.
@@ -313,6 +335,22 @@ class PlanCalculator {
     // Pay expenses.  Cash is already taxes, so no need to add to income.
     next.sub(PlanColumn.cash, "Pay Expenses", withdrawalAmount);
     next.note(PlanColumn.expenses, "Paid from Cash", withdrawalAmount);
+    next.unpaidExpenses -= withdrawalAmount;
+  }
+
+  /// Withdraw from the health savings account to pay unpaid expenses.
+  ///
+  /// A withdrawal from the HSA for medical expenses is tax free, so it is not
+  /// income, and the rest of the balance is left for medical use.
+  void _payExpensesFromHsa() {
+    if (!_isAfterRetirementAge()) return;
+    if (next.unpaidExpenses <= 0) return;
+
+    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.hsa));
+    if (withdrawalAmount <= 0) return;
+
+    next.sub(PlanColumn.hsa, "Pay Expenses", withdrawalAmount);
+    next.note(PlanColumn.expenses, "Paid from HSA", withdrawalAmount);
     next.unpaidExpenses -= withdrawalAmount;
   }
 
@@ -348,6 +386,10 @@ class PlanCalculator {
     _brokerageCostBasis = max(0.0, _brokerageCostBasis - costBasisPortion);
 
     next.capitalGains += capitalGain;
+
+    // The gain the withdrawal produced is taxable, and so is settled by the
+    // proceeds the withdrawal provided.
+    _withdrawalProceedsGains += capitalGain;
   }
 
   /// Withdraw from the traditional IRA account to pay unpaid expenses.
@@ -366,6 +408,10 @@ class PlanCalculator {
     next.sub(PlanColumn.traditionalIra, "Pay Expenses", withdrawalAmount);
     next.note(PlanColumn.expenses, "Paid from Traditional IRA", withdrawalAmount);
     next.unpaidExpenses -= withdrawalAmount;
+
+    // The withdrawal is taxable as ordinary income, and the income it added is
+    // settled by the proceeds the withdrawal provided.
+    _withdrawalProceedsIncome += withdrawalAmount;
 
     // Traditional IRA withdrawals are taxable as ordinary income.
     next.ordinaryIncome += withdrawalAmount;
@@ -571,7 +617,18 @@ class PlanCalculator {
 
     next.tax = federalTax.tax + stateTax;
     next.taxBracket = federalTax.topRate;
-    next.unpaidTaxes = _clampToZero(next.tax);
+
+    // The withdrawal proceeds this year have already added income that the tax
+    // is worked out on, so the tax on that income is settled by the proceeds
+    // and only the rest is owed from the accounts.
+    final withoutProceedsAgi = agi - _withdrawalProceedsIncome;
+    final withoutProceedsGains = next.capitalGains - _withdrawalProceedsGains;
+    final withoutProceedsStack = TaxCalculator.stack(_taxRules, withoutProceedsAgi, withoutProceedsGains);
+    final withoutProceedsFederalTax = TaxCalculator.federal(_taxRules, withoutProceedsAgi, withoutProceedsGains, withoutProceedsStack);
+    final withoutProceedsStateTax = TaxCalculator.state(_taxRules, withoutProceedsAgi, withoutProceedsGains);
+    _withdrawalProceedsTax = (federalTax.tax + stateTax) - (withoutProceedsFederalTax.tax + withoutProceedsStateTax);
+
+    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _withdrawalProceedsTax - _taxPaidThisYear));
 
     if (federalTax.tax > 0) next.add(PlanColumn.tax, "Federal Tax", federalTax.tax);
     if (stateTax > 0) next.add(PlanColumn.tax, "Utah Tax", stateTax);
@@ -596,6 +653,25 @@ class PlanCalculator {
     return (amount < 1e-9 ? 0 : amount);
   }
 
+  /// The tax this year's withdrawal proceeds have settled: the tax on the
+  /// income they added over the income without it, which the proceeds themselves
+  /// pay, so the accounts the tax is owed from only owe the rest.
+  ///
+  /// The year's tax is [next.tax], and the income it was worked out on without
+  /// the proceeds is the ordinary income less the withdrawals and conversions
+  /// that were their own settlement; the difference is the tax those proceeds
+  /// have already paid, and the unpaid tax is what is left of the year's tax,
+  /// less what has been paid from the accounts.
+  void _settleUnpaidTaxes() {
+    final withoutProceedsAgi = (next.ordinaryIncome - next.agiDeductions) - _withdrawalProceedsIncome;
+    final withoutProceedsGains = next.capitalGains - _withdrawalProceedsGains;
+    final withoutProceedsStack = TaxCalculator.stack(_taxRules, withoutProceedsAgi, withoutProceedsGains);
+    final withoutProceedsFederal = TaxCalculator.federal(_taxRules, withoutProceedsAgi, withoutProceedsGains, withoutProceedsStack);
+    final withoutProceedsState = TaxCalculator.state(_taxRules, withoutProceedsAgi, withoutProceedsGains);
+    _withdrawalProceedsTax = next.tax - (withoutProceedsFederal.tax + withoutProceedsState);
+    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _withdrawalProceedsTax - _taxPaidThisYear));
+  }
+
   /// Withdraw this year's tax from the cash balance when that option is set.
   void _payTaxesFromCash() {
     final payTaxesFrom = parametersMap.getPayTaxesFrom() ?? const [];
@@ -611,8 +687,8 @@ class PlanCalculator {
 
     next.sub(PlanColumn.cash, "Pay Taxes", withdrawalAmount);
     _taxPaidThisYear += withdrawalAmount;
-    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _taxPaidThisYear));
     // Withdrawals from cash are not taxable, so no need to add to income.
+    _settleUnpaidTaxes();
   }
 
   /// Withdraw this year's tax from the brokerage account when that option is set.
@@ -653,7 +729,13 @@ class PlanCalculator {
     next.add(PlanColumn.income, "Withdrawal from Brokerage (for taxes)", withdrawalAmount);
     next.capitalGains += capitalGain;
 
-    _taxPaidThisYear += withdrawalAmount;
+    // The gain the withdrawal produced is taxable, and so is settled by the
+    // proceeds the withdrawal provided.
+    _withdrawalProceedsGains += capitalGain;
+
+    // The withdrawal settles the tax owed, and the gain it produced is settled
+    // by the proceeds it provided.
+    _taxPaidThisYear += next.unpaidTaxes;
 
     // The withdrawal is taxable, so recompute the tax and what remains unpaid.
     final brokerageAgi = next.ordinaryIncome - next.agiDeductions;
@@ -662,7 +744,8 @@ class PlanCalculator {
     final brokerageState = TaxCalculator.state(_taxRules, brokerageAgi, next.capitalGains);
     next.tax = brokerageFederal.tax + brokerageState;
     next.taxBracket = brokerageFederal.topRate;
-    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _taxPaidThisYear));
+
+    _settleUnpaidTaxes();
   }
 
   /// Withdraw this year's tax from the traditional IRA when that option is set.
@@ -686,7 +769,10 @@ class PlanCalculator {
     final netFactor = 1 - (marginalFederalRate + PlanConstants.stateRate) / 100;
     if (netFactor <= 0) return;
 
-    var withdrawalAmount = next.unpaidTaxes / netFactor;
+    // The tax still owed is what the withdrawal has to settle: the gross amount
+    // it takes out covers the tax on the withdrawal as well as the tax owed.
+    final taxOwed = next.unpaidTaxes;
+    var withdrawalAmount = taxOwed / netFactor;
     if (withdrawalAmount > balance) withdrawalAmount = balance;
     if (withdrawalAmount <= 0) return;
 
@@ -696,7 +782,11 @@ class PlanCalculator {
     next.add(PlanColumn.income, "Withdrawal from Traditional IRA (for taxes)", withdrawalAmount);
     next.ordinaryIncome += withdrawalAmount;
 
-    _taxPaidThisYear += withdrawalAmount;
+    // The withdrawal settles the tax owed, and with it adds the income the tax
+    // is worked out on, so it is withdrawal proceeds: the income it added is
+    // settled by the proceeds it provided.
+    _withdrawalProceedsIncome += withdrawalAmount;
+    _taxPaidThisYear += taxOwed;
 
     final traditionalAgi = next.ordinaryIncome - next.agiDeductions;
     final traditionalStack = TaxCalculator.stack(_taxRules, traditionalAgi, next.capitalGains);
@@ -704,7 +794,8 @@ class PlanCalculator {
     final traditionalState = TaxCalculator.state(_taxRules, traditionalAgi, next.capitalGains);
     next.tax = traditionalFederal.tax + traditionalState;
     next.taxBracket = traditionalFederal.topRate;
-    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _taxPaidThisYear));
+
+    _settleUnpaidTaxes();
   }
 
   /// Withdraw this year's tax from the Roth IRA when that option is set.
@@ -722,9 +813,10 @@ class PlanCalculator {
     if (withdrawalAmount <= 0) return;
 
     next.sub(PlanColumn.rothIra, "Pay Taxes", withdrawalAmount);
+    next.rothIraWithdrawals += withdrawalAmount;
     _taxPaidThisYear += withdrawalAmount;
-    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _taxPaidThisYear));
     // Roth IRA withdrawals are not taxable, so no need to add to income.
+    _settleUnpaidTaxes();
   }
 
   /// Record the year's modified adjusted gross income, the figure the premium
@@ -774,6 +866,9 @@ class PlanCalculator {
     parametersMap.age = age;
 
     _taxPaidThisYear = 0;
+    _withdrawalProceedsIncome = 0;
+    _withdrawalProceedsGains = 0;
+    _withdrawalProceedsTax = 0;
 
     next = PlanTotals.fromPlanTotals(totals);
 

@@ -51,7 +51,7 @@ class PaymentSourceOrderField extends StatelessWidget {
   });
 
   /// Every source an outlay can be paid from, in display order.
-  static const List<PaymentSource> allSources = [PaymentSource.cash, PaymentSource.brokerage, PaymentSource.traditionalIra, PaymentSource.rothIra, PaymentSource.hsa];
+  static const List<PaymentSource> allSources = [PaymentSource.cash, PaymentSource.brokerage, PaymentSource.traditionalIra, PaymentSource.rothIra];
 
   void _move(int index, int delta) {
     final sourceList = sources;

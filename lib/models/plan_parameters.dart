@@ -4,8 +4,7 @@ enum PaymentSource {
   cash('Cash'),
   brokerage('Brokerage'),
   traditionalIra('Traditional IRA'),
-  rothIra('Roth IRA'),
-  hsa('HSA');
+  rothIra('Roth IRA');
 
   /// Human-readable name displayed in the plan controls.
   final String label;
@@ -119,8 +118,8 @@ class PlanParameters {
     rothIraGrowthRate = 8;
     hsaInvestmentThreshold = 2500;
     hsaGrowthRate = 4;
-    payExpensesFrom = [PaymentSource.brokerage, PaymentSource.traditionalIra, PaymentSource.rothIra, PaymentSource.cash, PaymentSource.hsa];
-    payTaxesFrom = [PaymentSource.brokerage, PaymentSource.traditionalIra, PaymentSource.rothIra, PaymentSource.cash, PaymentSource.hsa];
+    payExpensesFrom = [PaymentSource.brokerage, PaymentSource.traditionalIra, PaymentSource.rothIra, PaymentSource.cash];
+    payTaxesFrom = [PaymentSource.brokerage, PaymentSource.traditionalIra, PaymentSource.rothIra, PaymentSource.cash];
     familyMembers = 6;
   }
 

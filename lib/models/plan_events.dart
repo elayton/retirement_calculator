@@ -133,6 +133,7 @@ abstract final class PlanEvents {
         PlanColumn.fourOhOneK => '401(k)',
         PlanColumn.traditionalIra => 'Traditional IRA',
         PlanColumn.rothIra => 'Roth IRA',
+        PlanColumn.hsa => 'HSA',
         _ => null,
       };
       if (source == null) continue;
