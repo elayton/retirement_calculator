@@ -644,7 +644,7 @@ class PlanCalculator {
 
     // Show the year's tax as a note on expenses, without adding it to them.
     if (next.tax > 0) {
-      next.note(PlanColumn.expenses, "Taxes", next.tax); // TODO: add?
+      next.note(PlanColumn.expenses, "Taxes", next.tax);
     }
   }
 
@@ -687,6 +687,9 @@ class PlanCalculator {
 
     next.sub(PlanColumn.cash, "Pay Taxes", withdrawalAmount);
     _taxPaidThisYear += withdrawalAmount;
+    // Withdrawing to pay the year's tax is paying an expense of the year, so
+    // the obligation it releases sits against the year's expenses.
+    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - withdrawalAmount);
     // Withdrawals from cash are not taxable, so no need to add to income.
     _settleUnpaidTaxes();
   }
@@ -745,6 +748,10 @@ class PlanCalculator {
     next.tax = brokerageFederal.tax + brokerageState;
     next.taxBracket = brokerageFederal.topRate;
 
+    // The withdrawal settles the tax owed, releasing it from the year's
+    // expenses.
+    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - next.unpaidTaxes);
+
     _settleUnpaidTaxes();
   }
 
@@ -795,6 +802,10 @@ class PlanCalculator {
     next.tax = traditionalFederal.tax + traditionalState;
     next.taxBracket = traditionalFederal.topRate;
 
+    // The withdrawal settles the tax owed, releasing it from the year's
+    // expenses.
+    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - taxOwed);
+
     _settleUnpaidTaxes();
   }
 
@@ -815,6 +826,9 @@ class PlanCalculator {
     next.sub(PlanColumn.rothIra, "Pay Taxes", withdrawalAmount);
     next.rothIraWithdrawals += withdrawalAmount;
     _taxPaidThisYear += withdrawalAmount;
+    // The withdrawal settles the tax owed, releasing it from the year's
+    // expenses.
+    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - withdrawalAmount);
     // Roth IRA withdrawals are not taxable, so no need to add to income.
     _settleUnpaidTaxes();
   }
