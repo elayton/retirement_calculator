@@ -34,6 +34,11 @@ class BalanceTooltip extends StatelessWidget {
       richMessage: TextSpan(
         children: [WidgetSpan(child: _BalanceBreakdown(balance: balance))],
       ),
+      // The panel must stay invisible to hit testing. A richMessage leaves the
+      // pointer un-ignored by default, so the box would take part in hit testing
+      // and swallow the pointer over the breakdown, which would stop the page's
+      // scroll from ever seeing it again.
+      ignorePointer: true,
       // The child takes the width it is offered, which makes the whole cell the
       // hover target; offered unbounded, it falls back to the amount's width.
       child: Row(
