@@ -27,25 +27,9 @@ class PlanCalculator {
   /// What one year of inflation is worth.
   double get _inflationYear => 1 + parametersMap.getInflationRate() / 100;
 
-  /// The total tax paid from accounts this year, used to work out what remains
-  /// unpaid after a taxable withdrawal.
-  double _taxPaidThisYear = 0;
 
-  /// The income this year's withdrawals and conversions added to the taxable
-  /// income before the tax was worked out: the remainder of a required minimum
-  /// distribution that was not spent, and a Roth IRA conversion. The tax on it is
-  /// settled by those proceeds, so the accounts the tax is paid from owe only
-  /// the tax beyond it.
-  double _withdrawalProceedsIncome = 0;
+  // (Withdrawal-proceeds tracking removed: tax is deferred to the following year.)
 
-  /// The capital gains this year's withdrawals added to the taxable gains
-  /// before the tax was worked out, and so the tax on them is settled by those
-  /// proceeds.
-  double _withdrawalProceedsGains = 0;
-
-  /// The tax this year's withdrawal proceeds have already settled, worked out
-  /// as the tax on the income they added over the income without it.
-  double _withdrawalProceedsTax = 0;
 
   /// The initial value of the average cost basis for the positions in
   /// brokerage accounts.  This is adjusted as we withdraw funds.
@@ -139,6 +123,15 @@ class PlanCalculator {
       final repayment = totals.premiumTaxCreditRepayment * _inflationYear;
       if (repayment > 0) {
         next.add(PlanColumn.expenses, "Premium Tax Credit Repayment", repayment);
+      }
+
+      // Income tax is paid on a lag: the bill for last year's income is settled
+      // this year, so last year's tax (carried forward) is treated as an expense
+      // of this year, worth a year's inflation by the time it is paid. This
+      // year's tax is computed at year end and becomes next year's expense.
+      final lastYearTax = totals.retired ? totals.tax * _inflationYear : 0.0;
+      if (lastYearTax > 0) {
+        next.add(PlanColumn.expenses, "Income Tax (prior year)", lastYearTax);
       }
     }
 
@@ -280,7 +273,7 @@ class PlanCalculator {
 
     // The conversion is withdrawal proceeds: the income it added is settled by
     // the conversion, so the sources owe only the tax beyond it.
-    _withdrawalProceedsIncome += conversionAmount;
+
   }
 
   /// Withdraw the required minimum distribution from the traditional IRA once
@@ -321,7 +314,7 @@ class PlanCalculator {
 
     // Whatever the withdrawal did not go to expenses is taxable income, and
     // so is settled by the proceeds the withdrawal provided.
-    _withdrawalProceedsIncome += rmdAmount - rmdForExpenses;
+
   }
 
   /// Withdraw from the cash balance to pay unpaid expenses.
@@ -335,22 +328,6 @@ class PlanCalculator {
     // Pay expenses.  Cash is already taxes, so no need to add to income.
     next.sub(PlanColumn.cash, "Pay Expenses", withdrawalAmount);
     next.note(PlanColumn.expenses, "Paid from Cash", withdrawalAmount);
-    next.unpaidExpenses -= withdrawalAmount;
-  }
-
-  /// Withdraw from the health savings account to pay unpaid expenses.
-  ///
-  /// A withdrawal from the HSA for medical expenses is tax free, so it is not
-  /// income, and the rest of the balance is left for medical use.
-  void _payExpensesFromHsa() {
-    if (!_isAfterRetirementAge()) return;
-    if (next.unpaidExpenses <= 0) return;
-
-    final withdrawalAmount = min(next.unpaidExpenses, next.totalOf(PlanColumn.hsa));
-    if (withdrawalAmount <= 0) return;
-
-    next.sub(PlanColumn.hsa, "Pay Expenses", withdrawalAmount);
-    next.note(PlanColumn.expenses, "Paid from HSA", withdrawalAmount);
     next.unpaidExpenses -= withdrawalAmount;
   }
 
@@ -389,7 +366,7 @@ class PlanCalculator {
 
     // The gain the withdrawal produced is taxable, and so is settled by the
     // proceeds the withdrawal provided.
-    _withdrawalProceedsGains += capitalGain;
+
   }
 
   /// Withdraw from the traditional IRA account to pay unpaid expenses.
@@ -411,7 +388,7 @@ class PlanCalculator {
 
     // The withdrawal is taxable as ordinary income, and the income it added is
     // settled by the proceeds the withdrawal provided.
-    _withdrawalProceedsIncome += withdrawalAmount;
+
 
     // Traditional IRA withdrawals are taxable as ordinary income.
     next.ordinaryIncome += withdrawalAmount;
@@ -618,17 +595,9 @@ class PlanCalculator {
     next.tax = federalTax.tax + stateTax;
     next.taxBracket = federalTax.topRate;
 
-    // The withdrawal proceeds this year have already added income that the tax
-    // is worked out on, so the tax on that income is settled by the proceeds
-    // and only the rest is owed from the accounts.
-    final withoutProceedsAgi = agi - _withdrawalProceedsIncome;
-    final withoutProceedsGains = next.capitalGains - _withdrawalProceedsGains;
-    final withoutProceedsStack = TaxCalculator.stack(_taxRules, withoutProceedsAgi, withoutProceedsGains);
-    final withoutProceedsFederalTax = TaxCalculator.federal(_taxRules, withoutProceedsAgi, withoutProceedsGains, withoutProceedsStack);
-    final withoutProceedsStateTax = TaxCalculator.state(_taxRules, withoutProceedsAgi, withoutProceedsGains);
-    _withdrawalProceedsTax = (federalTax.tax + stateTax) - (withoutProceedsFederalTax.tax + withoutProceedsStateTax);
-
-    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _withdrawalProceedsTax - _taxPaidThisYear));
+    // Tax is not settled in the year it is incurred: it is carried forward and
+    // paid as an expense of the following year, so nothing is unpaid this year.
+    next.unpaidTaxes = 0;
 
     if (federalTax.tax > 0) next.add(PlanColumn.tax, "Federal Tax", federalTax.tax);
     if (stateTax > 0) next.add(PlanColumn.tax, "Utah Tax", stateTax);
@@ -644,200 +613,16 @@ class PlanCalculator {
 
     // Show the year's tax as a note on expenses, without adding it to them.
     if (next.tax > 0) {
-      next.note(PlanColumn.expenses, "Taxes", next.tax);
+      next.note(PlanColumn.expenses, "Tax", next.tax);
     }
   }
 
-  /// Clamp a near-zero amount to zero.
-  double _clampToZero(double amount) {
-    return (amount < 1e-9 ? 0 : amount);
-  }
 
-  /// The tax this year's withdrawal proceeds have settled: the tax on the
-  /// income they added over the income without it, which the proceeds themselves
-  /// pay, so the accounts the tax is owed from only owe the rest.
-  ///
-  /// The year's tax is [next.tax], and the income it was worked out on without
-  /// the proceeds is the ordinary income less the withdrawals and conversions
-  /// that were their own settlement; the difference is the tax those proceeds
-  /// have already paid, and the unpaid tax is what is left of the year's tax,
-  /// less what has been paid from the accounts.
-  void _settleUnpaidTaxes() {
-    final withoutProceedsAgi = (next.ordinaryIncome - next.agiDeductions) - _withdrawalProceedsIncome;
-    final withoutProceedsGains = next.capitalGains - _withdrawalProceedsGains;
-    final withoutProceedsStack = TaxCalculator.stack(_taxRules, withoutProceedsAgi, withoutProceedsGains);
-    final withoutProceedsFederal = TaxCalculator.federal(_taxRules, withoutProceedsAgi, withoutProceedsGains, withoutProceedsStack);
-    final withoutProceedsState = TaxCalculator.state(_taxRules, withoutProceedsAgi, withoutProceedsGains);
-    _withdrawalProceedsTax = next.tax - (withoutProceedsFederal.tax + withoutProceedsState);
-    next.unpaidTaxes = _clampToZero(max(0.0, next.tax - _withdrawalProceedsTax - _taxPaidThisYear));
-  }
 
-  /// Withdraw this year's tax from the cash balance when that option is set.
-  void _payTaxesFromCash() {
-    final payTaxesFrom = parametersMap.getPayTaxesFrom() ?? const [];
-    if (!payTaxesFrom.contains(PaymentSource.cash)) return;
-    if (!_isAfterRetirementAge()) return;
-    if (next.unpaidTaxes <= 0) return;
+  // (Tax settlement no longer needed; tax is deferred to the following year.)
 
-    final balance = next.totalOf(PlanColumn.cash);
-    if (balance <= 0) return;
+  // (Tax is no longer paid in the year it is incurred; see _setExpenses.)
 
-    final withdrawalAmount = min(next.unpaidTaxes, balance);
-    if (withdrawalAmount <= 0) return;
-
-    next.sub(PlanColumn.cash, "Pay Taxes", withdrawalAmount);
-    _taxPaidThisYear += withdrawalAmount;
-    // Withdrawing to pay the year's tax is paying an expense of the year, so
-    // the obligation it releases sits against the year's expenses.
-    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - withdrawalAmount);
-    // Withdrawals from cash are not taxable, so no need to add to income.
-    _settleUnpaidTaxes();
-  }
-
-  /// Withdraw this year's tax from the brokerage account when that option is set.
-  ///
-  /// A brokerage withdrawal is itself taxable, so the amount taken out has to
-  /// cover the tax on the withdrawal as well as the tax owed.
-  void _payTaxesFromBrokerage() {
-    final payTaxesFrom = parametersMap.getPayTaxesFrom() ?? const [];
-    if (!payTaxesFrom.contains(PaymentSource.brokerage)) return;
-    if (!_isAfterRetirementAge()) return;
-    if (next.unpaidTaxes <= 0) return;
-
-    final balance = next.totalOf(PlanColumn.brokerage);
-    if (balance <= 0) return;
-
-    final costBasisRatio = balance > 0 ? _brokerageCostBasis / balance : 0.0;
-    final gainRatio = (1 - costBasisRatio).clamp(0.0, 1.0);
-
-    // An approximate marginal rate on the gain portion of the withdrawal: the
-    // federal capital gains rate plus the state rate.
-    final netFactor = 1 - gainRatio * (PlanConstants.federalCapitalGainsRate + PlanConstants.stateRate) / 100;
-    if (netFactor <= 0) return;
-
-    var withdrawalAmount = next.unpaidTaxes / netFactor;
-    if (withdrawalAmount > balance) withdrawalAmount = balance;
-    if (withdrawalAmount <= 0) return;
-
-    next.brokerageWithdrawals += withdrawalAmount;
-
-    final totalBrokerage = next.totalOf(PlanColumn.brokerage) + withdrawalAmount;
-    final costBasisPortion = totalBrokerage > 0
-        ? _brokerageCostBasis * withdrawalAmount / totalBrokerage
-        : 0.0;
-    _brokerageCostBasis = max(0.0, _brokerageCostBasis - costBasisPortion);
-    final capitalGain = max(0.0, withdrawalAmount - costBasisPortion);
-
-    next.sub(PlanColumn.brokerage, "Pay Taxes", withdrawalAmount);
-    next.add(PlanColumn.income, "Withdrawal from Brokerage (for taxes)", withdrawalAmount);
-    next.capitalGains += capitalGain;
-
-    // The gain the withdrawal produced is taxable, and so is settled by the
-    // proceeds the withdrawal provided.
-    _withdrawalProceedsGains += capitalGain;
-
-    // The withdrawal settles the tax owed, and the gain it produced is settled
-    // by the proceeds it provided.
-    _taxPaidThisYear += next.unpaidTaxes;
-
-    // The withdrawal is taxable, so recompute the tax and what remains unpaid.
-    final brokerageAgi = next.ordinaryIncome - next.agiDeductions;
-    final brokerageStack = TaxCalculator.stack(_taxRules, brokerageAgi, next.capitalGains);
-    final brokerageFederal = TaxCalculator.federal(_taxRules, brokerageAgi, next.capitalGains, brokerageStack);
-    final brokerageState = TaxCalculator.state(_taxRules, brokerageAgi, next.capitalGains);
-    next.tax = brokerageFederal.tax + brokerageState;
-    next.taxBracket = brokerageFederal.topRate;
-
-    // The withdrawal settles the tax owed, releasing it from the year's
-    // expenses.
-    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - next.unpaidTaxes);
-
-    _settleUnpaidTaxes();
-  }
-
-  /// Withdraw this year's tax from the traditional IRA when that option is set.
-  ///
-  /// A traditional IRA withdrawal is taxed as ordinary income, so the amount
-  /// taken out has to cover the tax on the withdrawal as well.
-  void _payTaxesFromTraditionalIra() {
-    final payTaxesFrom = parametersMap.getPayTaxesFrom() ?? const [];
-    if (!payTaxesFrom.contains(PaymentSource.traditionalIra)) return;
-    if (!_isAfterRetirementAge()) return;
-    if (!_isAfterIraWithdrawalAge()) return;
-    if (next.unpaidTaxes <= 0) return;
-
-    final balance = next.totalOf(PlanColumn.traditionalIra);
-    if (balance <= 0) return;
-
-    // The withdrawal is taxed as ordinary income, so the amount taken out has
-    // to cover the tax on the withdrawal as well; the year's top marginal
-    // federal rate just worked out covers it, along with the state rate.
-    final marginalFederalRate = next.taxBracket;
-    final netFactor = 1 - (marginalFederalRate + PlanConstants.stateRate) / 100;
-    if (netFactor <= 0) return;
-
-    // The tax still owed is what the withdrawal has to settle: the gross amount
-    // it takes out covers the tax on the withdrawal as well as the tax owed.
-    final taxOwed = next.unpaidTaxes;
-    var withdrawalAmount = taxOwed / netFactor;
-    if (withdrawalAmount > balance) withdrawalAmount = balance;
-    if (withdrawalAmount <= 0) return;
-
-    next.traditionalIraWithdrawals += withdrawalAmount;
-
-    next.sub(PlanColumn.traditionalIra, "Pay Taxes", withdrawalAmount);
-    next.add(PlanColumn.income, "Withdrawal from Traditional IRA (for taxes)", withdrawalAmount);
-    next.ordinaryIncome += withdrawalAmount;
-
-    // The withdrawal settles the tax owed, and with it adds the income the tax
-    // is worked out on, so it is withdrawal proceeds: the income it added is
-    // settled by the proceeds it provided.
-    _withdrawalProceedsIncome += withdrawalAmount;
-    _taxPaidThisYear += taxOwed;
-
-    final traditionalAgi = next.ordinaryIncome - next.agiDeductions;
-    final traditionalStack = TaxCalculator.stack(_taxRules, traditionalAgi, next.capitalGains);
-    final traditionalFederal = TaxCalculator.federal(_taxRules, traditionalAgi, next.capitalGains, traditionalStack);
-    final traditionalState = TaxCalculator.state(_taxRules, traditionalAgi, next.capitalGains);
-    next.tax = traditionalFederal.tax + traditionalState;
-    next.taxBracket = traditionalFederal.topRate;
-
-    // The withdrawal settles the tax owed, releasing it from the year's
-    // expenses.
-    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - taxOwed);
-
-    _settleUnpaidTaxes();
-  }
-
-  /// Withdraw this year's tax from the Roth IRA when that option is set.
-  void _payTaxesFromRothIra() {
-    final payTaxesFrom = parametersMap.getPayTaxesFrom() ?? const [];
-    if (!payTaxesFrom.contains(PaymentSource.rothIra)) return;
-    if (!_isAfterRetirementAge()) return;
-    if (!_isAfterIraWithdrawalAge()) return;
-    if (next.unpaidTaxes <= 0) return;
-
-    final balance = next.totalOf(PlanColumn.rothIra);
-    if (balance <= 0) return;
-
-    final withdrawalAmount = min(next.unpaidTaxes, balance);
-    if (withdrawalAmount <= 0) return;
-
-    next.sub(PlanColumn.rothIra, "Pay Taxes", withdrawalAmount);
-    next.rothIraWithdrawals += withdrawalAmount;
-    _taxPaidThisYear += withdrawalAmount;
-    // The withdrawal settles the tax owed, releasing it from the year's
-    // expenses.
-    next.unpaidExpenses = _clampToZero(next.unpaidExpenses - withdrawalAmount);
-    // Roth IRA withdrawals are not taxable, so no need to add to income.
-    _settleUnpaidTaxes();
-  }
-
-  /// Record the year's modified adjusted gross income, the figure the premium
-  /// tax credit turns on. See [TaxCalculator.magi].
-  ///
-  /// Above four times the poverty level the credit allowed is nothing at all,
-  /// so all of the credit received has to be paid back with the return for the
   /// year.
   void _calculateMagi() {
     if (_isMagiYear()) {
@@ -879,10 +664,7 @@ class PlanCalculator {
   PlanTotals calculateTotalsFor(int age) {
     parametersMap.age = age;
 
-    _taxPaidThisYear = 0;
-    _withdrawalProceedsIncome = 0;
-    _withdrawalProceedsGains = 0;
-    _withdrawalProceedsTax = 0;
+
 
     next = PlanTotals.fromPlanTotals(totals);
 
@@ -921,17 +703,19 @@ class PlanCalculator {
 
     _calculateTax();
 
-    parametersMap.getPayTaxesFrom()?.forEach((source) {
-      if (source == PaymentSource.cash) { _payTaxesFromCash(); }
-      if (source == PaymentSource.brokerage) { _payTaxesFromBrokerage(); }
-      if (source == PaymentSource.traditionalIra) { _payTaxesFromTraditionalIra(); }
-      if (source == PaymentSource.rothIra) { _payTaxesFromRothIra(); }
-    });
+    // Income tax is no longer paid in the year it is incurred: it is carried
+    // forward and treated as an expense of the following year (see
+    // _setExpenses). The payment-source machinery for the current year's tax is
+    // therefore not used; this year's tax becomes next year's expense.
 
     _calculateMagi();
 
     _unpaidExpenses();
     _unpaidTaxes();
+
+    // Whether this was a retired year, so its tax is deferred to the following
+    // year rather than paid from salary.
+    next.retired = _isAfterRetirementAge();
 
     ++_iteration;
 

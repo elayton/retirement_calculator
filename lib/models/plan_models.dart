@@ -101,8 +101,14 @@ class PlanTotals {
   double premiumTaxCreditRepayment = 0;
 
   /// The tax owed on the previous year's income, carried forward so it can be
-  /// paid as part of this year's expenses after retirement.
+  /// paid as part of this year's expenses after retirement. It is only carried
+  /// forward when the previous year was a retired year, since before retirement
+  /// the tax is paid from salary in the year it is incurred.
   double lastYearTax = 0;
+
+  /// Whether the year was a retired year, so its tax is deferred to the
+  /// following year rather than paid from salary.
+  bool retired = false;
 
   PlanTotals.fromPortfolio(Portfolio portfolio) {
     for (final account in portfolio.accounts) {
@@ -121,8 +127,11 @@ class PlanTotals {
     balances[PlanColumn.rothIra] = PlanBalance(initial: that.balances[PlanColumn.rothIra]?.total ?? 0);
     balances[PlanColumn.hsa] = PlanBalance(initial: that.balances[PlanColumn.hsa]?.total ?? 0);
 
-    // Carry the previous year's tax forward so it can be paid next year.
-    lastYearTax = that.tax;
+    // Carry the previous year's tax forward so it can be paid next year, but only
+    // when that year was a retired year: before retirement the tax is paid from
+    // salary in the year it is incurred.
+    lastYearTax = that.retired ? that.tax : 0;
+    retired = false;
   }
 
   /// The balance tracking [column], or an empty one for a column this portfolio
